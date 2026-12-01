@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -176,21 +177,35 @@ public sealed class FileSenderAndViewModelTests : IDisposable
         Assert.Equal(src.Length, lastProgress.tot);
     }
 
-    [Fact]
-    public async Task HexMode_RoundTripsLogFileWriterHexCapture()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HexMode_RoundTripsLogFileWriterHexCapture(bool includeTimestamps)
     {
         string logDir = Path.Combine(_tempDir, "hexlog");
         var rng = new Random(42);
-        byte[] original = new byte[500];
+        byte[] original = new byte[5000];
         rng.NextBytes(original);
 
-        var writer = new LogFileWriter(logDir, LogFormat.Hex, new LogFileNameTemplate("roundtrip", ".log"), "COM99");
+        var first = new DataPacket(Stopwatch.GetTimestamp(), "COM99", original[..123]);
+        var second = new DataPacket(first.TimestampTicks + Stopwatch.Frequency, "COM99", original[123..]);
+        var writer = new LogFileWriter(logDir, LogFormat.Hex, new LogFileNameTemplate("roundtrip", ".log"), "COM99",
+            includeTimestamps: includeTimestamps);
         writer.Start();
-        writer.Queue.TryWrite(new DataPacket(0, "COM99", original[..123]));
-        writer.Queue.TryWrite(new DataPacket(0, "COM99", original[123..]));
+        writer.Queue.TryWrite(first);
+        writer.Queue.TryWrite(second);
         writer.Stop();
 
         string logPath = writer.CurrentFilePath!;
+        if (includeTimestamps)
+        {
+            string[] lines = File.ReadAllLines(logPath);
+            string firstPrefix = first.TimestampUtc.ToLocalTime().ToString("HH:mm:ss.fff ", CultureInfo.InvariantCulture);
+            string secondPrefix = second.TimestampUtc.ToLocalTime().ToString("HH:mm:ss.fff ", CultureInfo.InvariantCulture);
+            Assert.StartsWith(firstPrefix, lines[7]);
+            Assert.StartsWith(secondPrefix, lines[8]);
+            Assert.Equal(61, lines[8].Length + 1);
+        }
         var received = new MemoryStream();
         var result = await FileSender.SendAsync(
             new FileSendOptions { FilePath = logPath, Mode = FileSendMode.Hex, ChunkSize = 64, BaudRate = 921600 },
@@ -235,6 +250,8 @@ public sealed class FileSenderAndViewModelTests : IDisposable
             ("lone_0x.hex", "48 0x 6C", null, FileSendMode.Hex, typeof(FormatException)),
             ("bad_0x_prefix.hex", "10x48", null, FileSendMode.Hex, typeof(FormatException)),
             ("invalid_char.hex", "48 ZZ", null, FileSendMode.Hex, typeof(FormatException)),
+            ("invalid_timestamp.hex", "12:60:00.000 48", null, FileSendMode.Hex, typeof(FormatException)),
+            ("short_timestamp.hex", "48\n12:34", null, FileSendMode.Hex, typeof(FormatException)),
             ("intel_hex.hex", ":10010000214601360121470136007EFE09D2190140\r\n", null, FileSendMode.Hex, typeof(FormatException)),
             ("srec.s19", "S1137AF00A0A0D0000000000000000000000000061\r\n", null, FileSendMode.Hex, typeof(FormatException))
         };
@@ -476,6 +493,38 @@ public sealed class FileSenderAndViewModelTests : IDisposable
         vm.TxMode = "ASCII";
         Assert.True(vm.NavigateTxHistoryUp());
         Assert.Equal("AT", vm.TxInput);
+    }
+
+    [Fact]
+    public void TerminalBuffer_TimestampsAsciiLinesAcrossPacketBoundaries()
+    {
+        var terminal = new TerminalBuffer();
+        var first = new DateTime(2026, 12, 1, 10, 20, 30, 456);
+        DateTime second = first.AddSeconds(1);
+
+        terminal.AppendBytes("A"u8.ToArray(), LogFormat.Ascii, first);
+        terminal.AppendBytes("B\r"u8.ToArray(), LogFormat.Ascii, second);
+        terminal.AppendBytes("\nC\r\n\nD"u8.ToArray(), LogFormat.Ascii, second);
+        terminal.TryTakeUpdate(out _, out string text);
+
+        Assert.Equal("10:20:30.456 AB\n10:20:31.456 C\n10:20:31.456 \n10:20:31.456 D", text);
+    }
+
+    [Fact]
+    public void TerminalBuffer_TimestampsHexAndBinaryRowsFromTheirFirstPacket()
+    {
+        var terminal = new TerminalBuffer();
+        var first = new DateTime(2026, 12, 1, 10, 20, 30, 456);
+        DateTime second = first.AddSeconds(1);
+
+        terminal.AppendBytes(new byte[15], LogFormat.Hex, first);
+        terminal.AppendBytes(new byte[] { 0x0A, 0xFF }, LogFormat.Hex, second);
+        terminal.AppendBytes(new byte[2], LogFormat.Binary, second);
+        terminal.AppendBytes(new byte[3], LogFormat.Binary, second.AddSeconds(1));
+        terminal.TryTakeUpdate(out _, out string text);
+
+        string firstRow = string.Join(" ", Enumerable.Repeat("00", 15));
+        Assert.Equal($"10:20:30.456 {firstRow} 0A\n10:20:31.456 FF\n10:20:31.456 [Binary data: 5 bytes]\n", text);
     }
 
     [Fact]

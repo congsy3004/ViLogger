@@ -10,7 +10,7 @@ public enum LogFormat
     Hex,
     
     /// <summary>
-    /// Text log (.log file). In log files the received bytes are written exactly as received.
+    /// Text log (.log file). Preserves the received bytes and optionally adds line timestamps.
     /// In the terminal view, non-printable bytes are shown as '.'.
     /// </summary>
     Ascii

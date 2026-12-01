@@ -502,6 +502,21 @@
                                                        VerticalAlignment="Center"
                                                        HorizontalAlignment="Center"/>
                                         </Button>
+
+                                        <CheckBox Content="Timestamps" IsChecked="{Binding ShowTimestamps}"
+                                                  VerticalAlignment="Center" Margin="6,0,0,0"
+                                                  ToolTip="Show local receive time in the terminal and in ASCII and Hex logs. Set before starting logging.">
+                                            <CheckBox.Style>
+                                                <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsLogging}" Value="True">
+                                                            <Setter Property="IsEnabled" Value="False"/>
+                                                            <Setter Property="Opacity" Value="0.5"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </CheckBox.Style>
+                                        </CheckBox>
                                     </WrapPanel>
                                 </Border>
 

@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **ARVSerialTool** *(formerly ViLogger)* is a fast, portable serial port (UART / COM) monitor, file transmitter, and data logger for Windows.
-Watch up to 4 ports side by side, send commands or files, and record the raw received data to files — no installation required.
+Watch up to 4 ports side by side, send commands or files, and record received data to files — no installation required.
 
 ---
 
@@ -16,7 +16,8 @@ Watch up to 4 ports side by side, send commands or files, and record the raw rec
 - **Full UART settings** — any baud rate (pick a common one or type your own), data bits, parity, stop bits and handshake (flow control).
 - **Custom port names** — label each port ("GPS", "Debug UART", …) next to the detected device name.
 - **Live display** in **ASCII**, **Hex** or **Binary**, switchable at any time.
-- **Lossless file logging** per port in ASCII, Hex or raw Binary. Log files contain **only the received bytes** — no timestamps or extra text — and no data is dropped under load. Supports configurable **Max Size (MB)** limits with automatic **Rotate** (`_part2`, `_part3`, ...) or **Stop** actions.
+- **Lossless file logging** per port in ASCII, Hex or raw Binary. Supports configurable **Max Size (MB)** limits with automatic **Rotate** (`_part2`, `_part3`, ...) or **Stop** actions.
+- **Line timestamps** are optional per port. Enable **Timestamps** to prefix received lines in the monitor and in ASCII and Hex logs with local time (`HH:mm:ss.fff`).
 - **Non-blocking event notification popups** — bottom-right toast cards report log file size limits (rotated or stopped), log start/write errors (such as disk full), and File Transmit completion or errors without interrupting monitoring.
 - **Transmit bar** with ASCII / HEX mode, Up/Down command history, visible `<CR>` / `<LF>` tokens and selectable line endings.
 - **File transmit (`Send File`)** — stream files in **Raw** binary, **Text** (with line-ending conversion and per-line pacing), or parsed **Hex** bytes, with live progress and cancellation while RX monitoring and logging continue.
@@ -43,7 +44,7 @@ This repository stores **source code only** — build the portable single-file e
 2. In the port panel, choose the **COM port**, pick or type the **baud rate**, set the other UART settings, optionally enter a name, then click **Apply Configuration**.
 3. Click **Disconnected** to connect (the button turns green: **Connected**).
 4. Received data appears in the monitor. Use **View** to switch between ASCII / Hex / Binary.
-5. Pick a **Log format** and click **Log** to start recording. Click it again to stop.
+5. Pick a **Log format**, optionally enable **Timestamps**, and click **Log** to start recording. Click it again to stop.
 6. Click the folder icon next to **Log** to open the most recent log file (available when logging is stopped).
 
 Click **? Help** in the app for a full description of every button.
@@ -88,9 +89,10 @@ Start, completion, cancellation, and error notices are shown in the terminal mon
   | `{timestamp}` | `20261005143000` |
 
 - **Formats:**
-  - **ASCII** (`.log`) — the exact received bytes (same content as Binary, for opening in a text editor).
-  - **Hex** (`.log`) — every byte as two hex digits, exactly 16 bytes per line (file is 3× the data size).
+  - **ASCII** (`.log`) — the received bytes, with optional timestamps at CR, LF or CRLF line boundaries.
+  - **Hex** (`.log`) — every byte as two hex digits, 16 bytes per full line. Send File in Hex mode reads captures with or without timestamps.
   - **Binary** (`.bin`) — the exact received bytes.
+- **Timestamps** is off by default and can be changed while logging is stopped. For example, a received `Ready` line appears as `14:23:08.417 Ready` in the ASCII monitor and log. Timestamp prefixes count toward the file-size limit.
 - **Max Size (MB) & On Limit:** set `Max Size` in the toolbar (`0` = unlimited, or `1–102400` MB) and choose **On Limit**:
   - **Rotate** *(default)* — closes the full file and continues seamlessly in a new numbered part file (`_part2`, `_part3`, ...), showing a non-blocking popup notification.
   - **Stop** — flushes and closes the file at the limit, stops logging for that port, and shows a popup notification.
@@ -99,7 +101,7 @@ Start, completion, cancellation, and error notices are shown in the terminal mon
 ## Known limitations
 
 - Maximum 4 ports at the same time.
-- **No timestamps** in the log or the view — not suitable for timing measurements.
+- Line timestamps use the serial read time. Lines that start in the same read share a timestamp.
 - The terminal is a live preview that keeps only the latest 500 lines (up to 25,000 characters); the **log file is the record**.
 - Wrong baud/parity settings are not detected (parity/framing errors are not reported).
 - After a device is unplugged, reconnect manually (press **Connect**, then **Log** again).

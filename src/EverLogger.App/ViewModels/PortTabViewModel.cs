@@ -29,6 +29,7 @@ public class PortTabViewModel : ViewModelBase
     private long _bytesLogged;
     private LogFormat _selectedDisplayFormat = LogFormat.Ascii;
     private LogFormat _selectedLogFormat = LogFormat.Ascii;
+    private bool _showTimestamps;
     private bool _autoScroll = true;
     // Read by the serial read thread (EnqueueLogData), written on the UI thread.
     private volatile LogFileWriter? _logWriter;
@@ -411,6 +412,15 @@ public class PortTabViewModel : ViewModelBase
     {
         get => _selectedLogFormat;
         set => SetProperty(ref _selectedLogFormat, value);
+    }
+
+    public bool ShowTimestamps
+    {
+        get => _showTimestamps;
+        set
+        {
+            if (!IsLogging) SetProperty(ref _showTimestamps, value);
+        }
     }
 
     /// <summary>
@@ -818,7 +828,8 @@ public class PortTabViewModel : ViewModelBase
         try
         {
             var template = new LogFileNameTemplate(templateStr, ext);
-            writer = new LogFileWriter(logDir, SelectedLogFormat, template, PortName, maxSizeBytes, limitAction);
+            writer = new LogFileWriter(logDir, SelectedLogFormat, template, PortName, maxSizeBytes, limitAction,
+                includeTimestamps: ShowTimestamps);
             writer.Start(); // creates the folder and opens the file; throws if that fails
         }
         catch (Exception ex)
@@ -1346,7 +1357,8 @@ public class PortTabViewModel : ViewModelBase
         // Cheap, no UI notifications: counters and the view are updated once per tick
         // in FlushDisplay().
         _pendingRxBytes += packet.Data.Length;
-        Terminal.AppendBytes(packet.Data, _selectedDisplayFormat);
+        Terminal.AppendBytes(packet.Data, _selectedDisplayFormat,
+            ShowTimestamps ? packet.TimestampUtc.ToLocalTime() : null);
     }
 
     /// <summary>

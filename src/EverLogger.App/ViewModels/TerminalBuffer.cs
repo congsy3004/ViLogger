@@ -50,6 +50,7 @@ public sealed class TerminalBuffer
     private bool _prevWasCr;
     private int _hexColumn;
     private long _binaryBytes;
+    private string? _binaryTimestampPrefix;
 
     /// <summary>True if the view is out of date.</summary>
     public bool HasUpdate => _resetPending || _pending.Length > 0 || _binaryBytes > 0;
@@ -60,7 +61,7 @@ public sealed class TerminalBuffer
     /// <summary>
     /// Appends received bytes, rendered in the given view format.
     /// </summary>
-    public void AppendBytes(byte[] data, LogFormat format)
+    public void AppendBytes(byte[] data, LogFormat format, DateTime? localReceiveTime = null)
     {
         if (data.Length == 0) return;
 
@@ -76,14 +77,16 @@ public sealed class TerminalBuffer
         switch (format)
         {
             case LogFormat.Ascii:
-                AppendAscii(data);
+                AppendAscii(data, localReceiveTime);
                 break;
             case LogFormat.Hex:
-                AppendHex(data);
+                AppendHex(data, localReceiveTime);
                 break;
             default:
                 // Binary view shows only byte counts; consecutive packets are combined into one
                 // line per UI update rather than one line per driver read.
+                if (_binaryBytes == 0 && localReceiveTime is DateTime time)
+                    _binaryTimestampPrefix = LineTimestamp.FormatPrefix(time);
                 _binaryBytes += data.Length;
                 break;
         }
@@ -116,6 +119,7 @@ public sealed class TerminalBuffer
         _prevWasCr = false;
         _hexColumn = 0;
         _binaryBytes = 0;
+        _binaryTimestampPrefix = null;
     }
 
     /// <summary>
@@ -161,11 +165,16 @@ public sealed class TerminalBuffer
 
     // ───────────────── Rendering ─────────────────
 
-    private void AppendAscii(byte[] data)
+    private void AppendAscii(byte[] data, DateTime? localReceiveTime)
     {
         _scratch.Clear();
+        string? prefix = null;
         foreach (byte b in data)
         {
+            // A trailing LF after CR belongs to the line that already ended.
+            if (_atLineStart && !(_prevWasCr && b == '\n') && localReceiveTime is DateTime time)
+                _scratch.Append(prefix ??= LineTimestamp.FormatPrefix(time));
+
             switch (b)
             {
                 case (byte)'\r':
@@ -195,12 +204,15 @@ public sealed class TerminalBuffer
         Append(_scratch);
     }
 
-    private void AppendHex(byte[] data)
+    private void AppendHex(byte[] data, DateTime? localReceiveTime)
     {
         _scratch.Clear();
+        string? prefix = null;
         foreach (byte b in data)
         {
             if (_hexColumn > 0) _scratch.Append(' ');
+            else if (localReceiveTime is DateTime time)
+                _scratch.Append(prefix ??= LineTimestamp.FormatPrefix(time));
             _scratch.Append(HexDigits[b >> 4]).Append(HexDigits[b & 0x0F]);
             _atLineStart = false;
 
@@ -220,7 +232,8 @@ public sealed class TerminalBuffer
         long count = _binaryBytes;
         _binaryBytes = 0;
         EnsureLineStart();
-        Append($"[Binary data: {count:N0} bytes]\n");
+        Append($"{_binaryTimestampPrefix}[Binary data: {count:N0} bytes]\n");
+        _binaryTimestampPrefix = null;
         _atLineStart = true;
     }
 

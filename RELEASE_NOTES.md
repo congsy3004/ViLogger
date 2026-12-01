@@ -5,6 +5,13 @@
 
 ---
 
+## Unreleased
+
+- **Per-port line timestamps:** enable **Timestamps** before logging to prefix received lines in every monitor view and in ASCII and Hex logs with local serial read time (`HH:mm:ss.fff`). The checkbox is off by default.
+- **Capture compatibility:** Binary logs store the exact received bytes. **Send File** in Hex mode supports timestamped Hex captures.
+
+---
+
 ## v1.2.2 — 2026-11-18
 
 **Added application version to the main window title bar and tightened per-port terminal scrollback limits.**

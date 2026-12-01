@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -51,6 +52,67 @@ public sealed class LogLimitAndNotificationTests : IDisposable
             if (sw.ElapsedMilliseconds > timeoutMs)
                 throw new TimeoutException("Timed out waiting for expected condition.");
             Thread.Sleep(10);
+        }
+    }
+
+    [Fact]
+    public void LogFileWriter_TimestampedAscii_PreservesPayloadAndSplitCrLfWhenAppending()
+    {
+        var template = new LogFileNameTemplate("ascii", ".log");
+        var first = new DataPacket(Stopwatch.GetTimestamp(), "COM99", "A\r"u8.ToArray());
+        var second = new DataPacket(first.TimestampTicks + Stopwatch.Frequency, "COM99",
+            new byte[] { (byte)'\n', 0xFF, (byte)'\n', (byte)'\n', (byte)'B' });
+
+        var writer = new LogFileWriter(_tempDir, LogFormat.Ascii, template, "COM99", includeTimestamps: true);
+        writer.Start();
+        writer.Queue.TryWrite(first);
+        writer.Stop();
+
+        var appended = new LogFileWriter(_tempDir, LogFormat.Ascii, template, "COM99", includeTimestamps: true);
+        appended.Start();
+        appended.Queue.TryWrite(second);
+        appended.Stop();
+
+        string firstPrefix = first.TimestampUtc.ToLocalTime().ToString("HH:mm:ss.fff ", CultureInfo.InvariantCulture);
+        string secondPrefix = second.TimestampUtc.ToLocalTime().ToString("HH:mm:ss.fff ", CultureInfo.InvariantCulture);
+        byte[] expected = Encoding.Latin1.GetBytes($"{firstPrefix}A\r\n{secondPrefix}\u00FF\n{secondPrefix}\n{secondPrefix}B");
+        Assert.Equal(expected, File.ReadAllBytes(appended.CurrentFilePath!));
+        Assert.Equal(second.Data.Length, appended.BytesWritten);
+        Assert.Equal(expected.Length, appended.CurrentFileBytes);
+    }
+
+    [Theory]
+    [InlineData(LogFormat.Ascii, LogLimitAction.Rotate)]
+    [InlineData(LogFormat.Ascii, LogLimitAction.Stop)]
+    [InlineData(LogFormat.Hex, LogLimitAction.Rotate)]
+    [InlineData(LogFormat.Hex, LogLimitAction.Stop)]
+    public void LogFileWriter_TimestampedText_CountsPrefixesTowardSizeLimit(LogFormat format, LogLimitAction action)
+    {
+        byte[] payload = format == LogFormat.Ascii ? "A\nB\n"u8.ToArray() : "AB"u8.ToArray();
+        var packet = new DataPacket(Stopwatch.GetTimestamp(), "COM99", payload);
+        var writer = new LogFileWriter(_tempDir, format, new LogFileNameTemplate("text", ".log"), "COM99",
+            maxFileSizeBytes: LogFileWriter.MinFileSizeBytes, limitAction: action, includeTimestamps: true);
+        writer.Start();
+        writer.Queue.TryWrite(packet);
+        writer.Stop();
+
+        string prefix = packet.TimestampUtc.ToLocalTime().ToString("HH:mm:ss.fff ", CultureInfo.InvariantCulture);
+        string firstLine = format == LogFormat.Ascii ? "A\n" : "41\n";
+        string secondLine = format == LogFormat.Ascii ? "B\n" : "42\n";
+        Assert.Equal(prefix + firstLine, File.ReadAllText(Path.Combine(_tempDir, "text.log")));
+        Assert.True(writer.TryDequeueEvent(out var completed));
+        Assert.Equal(prefix.Length + firstLine.Length, completed!.CompletedFileBytes);
+
+        if (action == LogLimitAction.Rotate)
+        {
+            Assert.Equal(LogWriterEventKind.Rotated, completed.Kind);
+            Assert.Equal(prefix + secondLine, File.ReadAllText(writer.CurrentFilePath!));
+            Assert.Equal(payload.Length, writer.BytesWritten);
+        }
+        else
+        {
+            Assert.Equal(LogWriterEventKind.LimitReachedStopped, completed.Kind);
+            Assert.Equal(payload.Length / 2, writer.BytesWritten);
         }
     }
 
@@ -350,6 +412,35 @@ public sealed class LogLimitAndNotificationTests : IDisposable
         vm.ApplyConfigCommand.Execute(null);
         vm.IsConnected = true;
         return vm;
+    }
+
+    [Fact]
+    public void PortTabViewModel_TimestampsAreOptInAndApplyToDisplayAndLog()
+    {
+        var vm = CreateMockTab(_tempDir, "capture", new List<RecordedNotification>());
+        Assert.False(vm.ShowTimestamps);
+        vm.AppendData(new DataPacket(Stopwatch.GetTimestamp(), "COM99", "Before\n"u8.ToArray()));
+
+        vm.ShowTimestamps = true;
+        vm.StartLogging();
+        Assert.True(vm.IsLogging);
+        try
+        {
+            vm.ShowTimestamps = false;
+            var packet = new DataPacket(Stopwatch.GetTimestamp(), "COM99", "After\n"u8.ToArray());
+            vm.AppendData(packet);
+            vm.EnqueueLogData(packet);
+
+            string prefix = packet.TimestampUtc.ToLocalTime().ToString("HH:mm:ss.fff ", CultureInfo.InvariantCulture);
+            vm.Terminal.TryTakeUpdate(out _, out string text);
+            Assert.Equal($"Before\n{prefix}After\n", text);
+            vm.StopLogging();
+            Assert.Equal($"{prefix}After\n", File.ReadAllText(Path.Combine(_tempDir, "capture.log")));
+        }
+        finally
+        {
+            vm.StopLogging();
+        }
     }
 
     [Fact]

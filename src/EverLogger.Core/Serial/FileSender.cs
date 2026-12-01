@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using EverLogger.Core.Logging;
 
 namespace EverLogger.Core.Serial;
 
@@ -345,7 +346,17 @@ public static class FileSender
         byte pendingNibble = 0;
 
         long filePos = 0;
+        long lineStart = 0;
         int bomMatched = 0;
+        byte? leadingDecimalByte = null;
+        Span<byte> timestampPrefix = stackalloc byte[LineTimestamp.PrefixLength];
+        int timestampLength = 0;
+
+        void EmitDecodedByte(byte value)
+        {
+            decodedCount++;
+            emitByte?.Invoke(value);
+        }
 
         void EndToken()
         {
@@ -379,8 +390,40 @@ public static class FileSender
                 if (bomMatched == 2)
                 {
                     bomMatched = 0;
-                    if (b == 0xBF) continue;
+                    if (b == 0xBF)
+                    {
+                        lineStart = filePos;
+                        continue;
+                    }
                     throw new FormatException("Invalid non-ASCII byte at byte offset 1.");
+                }
+
+                long lineOffset = currentIndex - lineStart;
+                if (b == '\n') lineStart = filePos;
+
+                // Two decimal digits can be a hex byte or the hour of a log timestamp.
+                if (leadingDecimalByte is byte leading)
+                {
+                    leadingDecimalByte = null;
+                    if (b == ':')
+                    {
+                        EndToken();
+                        timestampPrefix[0] = (byte)('0' + (leading >> 4));
+                        timestampPrefix[1] = (byte)('0' + (leading & 0x0F));
+                        timestampPrefix[2] = b;
+                        timestampLength = 3;
+                        continue;
+                    }
+                    EmitDecodedByte(leading);
+                }
+
+                if (timestampLength > 0)
+                {
+                    timestampPrefix[timestampLength++] = b;
+                    if (b == '\n' || (timestampLength == timestampPrefix.Length && !LineTimestamp.IsPrefix(timestampPrefix)))
+                        throw new FormatException($"Invalid log timestamp on line {lineNumber}.");
+                    if (timestampLength == timestampPrefix.Length) timestampLength = 0;
+                    continue;
                 }
 
                 if (inComment)
@@ -466,8 +509,10 @@ public static class FileSender
                     {
                         byte combined = (byte)((pendingNibble << 4) | nibble);
                         nibbleCount = 0;
-                        decodedCount++;
-                        emitByte?.Invoke(combined);
+                        if (lineOffset == 1 && pendingNibble < 10 && nibble < 10)
+                            leadingDecimalByte = combined;
+                        else
+                            EmitDecodedByte(combined);
                     }
                     continue;
                 }
@@ -491,6 +536,10 @@ public static class FileSender
             throw new FormatException("Invalid non-ASCII byte at byte offset 0.");
         if (pendingSlash)
             throw new FormatException($"Unexpected '/' on line {lineNumber}. Use '//' or '#' for comments.");
+        if (timestampLength > 0)
+            throw new FormatException($"Incomplete log timestamp on line {lineNumber}.");
+        if (leadingDecimalByte is byte finalByte)
+            EmitDecodedByte(finalByte);
 
         EndToken();
 

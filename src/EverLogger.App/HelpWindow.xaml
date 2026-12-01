@@ -287,6 +287,8 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
                     <TextBlock Grid.Row="0" Grid.Column="0" Style="{StaticResource BtnName}" Text="Connected / Disconnected"/>
@@ -311,7 +313,7 @@
 
                     <TextBlock Grid.Row="8" Grid.Column="0" Style="{StaticResource BtnName}" Text="Log: (combobox)"/>
                     <TextBlock Grid.Row="8" Grid.Column="1" Style="{StaticResource BtnDesc}"
-                               Text="Controls the format written to the log file, independent of the display format. ASCII writes the received bytes exactly as received (nothing added, removed or replaced). Hex writes every byte as hex, 16 bytes per line. Binary writes raw bytes to a .bin file. Locked while logging is active."/>
+                               Text="Controls the format written to the log file, independent of the display format. ASCII preserves the received bytes. Hex writes every byte as hex, 16 bytes per full line. Both support optional line timestamps. Binary writes raw bytes to a .bin file. Locked while logging is active."/>
                     <Border Grid.Row="9" Grid.ColumnSpan="2" Style="{StaticResource RowSep}"/>
 
                     <TextBlock Grid.Row="10" Grid.Column="0" Style="{StaticResource BtnName}" Text="Log"/>
@@ -322,6 +324,11 @@
                     <TextBlock Grid.Row="12" Grid.Column="0" Style="{StaticResource BtnName}" Text="Open log file (folder icon)"/>
                     <TextBlock Grid.Row="12" Grid.Column="1" Style="{StaticResource BtnDesc}"
                                Text="Opens this port's most recent log file in its default application. Disabled while logging is active (the file is locked) and until a log file has been created."/>
+                    <Border Grid.Row="13" Grid.ColumnSpan="2" Style="{StaticResource RowSep}"/>
+
+                    <TextBlock Grid.Row="14" Grid.Column="0" Style="{StaticResource BtnName}" Text="Timestamps"/>
+                    <TextBlock Grid.Row="14" Grid.Column="1" Style="{StaticResource BtnDesc}"
+                               Text="Adds the local serial read time (HH:mm:ss.fff) to the start of received lines in every monitor view and in ASCII and Hex logs. Off by default. Set it before starting logging."/>
                 </Grid>
 
                 <!-- ══════════════ PORT STATUS BAR ══════════════ -->

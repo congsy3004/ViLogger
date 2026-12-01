@@ -16,8 +16,8 @@ namespace EverLogger.Core.Logging;
 /// <list type="bullet">
 /// <item>Every packet put in <see cref="Queue"/> before <see cref="Stop"/> (unless stopped by a
 ///       configured file-size limit) is written — nothing is dropped.</item>
-/// <item>Binary and ASCII logs contain the received bytes exactly as received.
-///       Hex logs contain every received byte as two hex digits, 16 bytes per line.</item>
+/// <item>Binary logs contain the exact received bytes. ASCII and Hex logs can optionally
+///       include a receive timestamp at the start of each line.</item>
 /// <item>The file is opened in <see cref="Start"/>, so an unusable path fails immediately.
 ///       A write failure later on is exposed through <see cref="Fault"/>.</item>
 /// </list>
@@ -40,6 +40,7 @@ public class LogFileWriter
     private readonly string _portName;
     private readonly long _maxFileSizeBytes;
     private readonly LogLimitAction _limitAction;
+    private readonly bool _includeTimestamps;
     private readonly ConcurrentQueue<LogWriterEvent> _events = new();
     private Thread? _writerThread;
     private FileStream? _fileStream;
@@ -56,7 +57,9 @@ public class LogFileWriter
     private long _bytesWritten;
     private Exception? _fault;
 
-    // Writer-thread-only state for Hex formatting
+    // Writer-thread-only state for text formatting
+    private byte _lastAsciiByte = (byte)'\n';
+    private bool _hexNeedsNewline;
     private int _hexColumn;
     private byte[] _hexScratch = Array.Empty<byte>();
 
@@ -120,13 +123,15 @@ public class LogFileWriter
     /// <param name="portName">The COM port associated with this log file.</param>
     /// <param name="maxFileSizeBytes">Maximum file size in bytes (0 = unlimited, or >= 16 bytes).</param>
     /// <param name="limitAction">Action taken when the size limit is reached.</param>
+    /// <param name="includeTimestamps">Whether to prefix ASCII and Hex lines with local receive time.</param>
     public LogFileWriter(
         string outputDirectory,
         LogFormat format,
         LogFileNameTemplate nameTemplate,
         string portName,
         long maxFileSizeBytes = 0,
-        LogLimitAction limitAction = LogLimitAction.Rotate)
+        LogLimitAction limitAction = LogLimitAction.Rotate,
+        bool includeTimestamps = false)
     {
         _outputDirectory = outputDirectory ?? throw new ArgumentNullException(nameof(outputDirectory));
         _format = format;
@@ -141,6 +146,7 @@ public class LogFileWriter
 
         _maxFileSizeBytes = maxFileSizeBytes;
         _limitAction = limitAction;
+        _includeTimestamps = includeTimestamps && format is LogFormat.Ascii or LogFormat.Hex;
     }
 
     /// <summary>
@@ -168,7 +174,7 @@ public class LogFileWriter
 
         // Open synchronously so a failure (locked file, no permission, bad path) is reported to
         // the caller right away instead of silently ending the writer thread.
-        _fileStream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.None, bufferSize: 65536);
+        _fileStream = OpenLogStream(path);
         _baseDirectory = Path.GetDirectoryName(path) ?? _outputDirectory;
         _baseFileNameWithoutExtension = Path.GetFileNameWithoutExtension(path);
         _baseExtension = Path.GetExtension(path);
@@ -191,6 +197,33 @@ public class LogFileWriter
             Name = $"LogWriter_{_portName}"
         };
         _writerThread.Start();
+    }
+
+    private FileStream OpenLogStream(string path)
+    {
+        if (!_includeTimestamps)
+            return new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.None, bufferSize: 65536);
+
+        // A reused filename may end in an unfinished line or the CR half of a CRLF.
+        var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 65536);
+        try
+        {
+            if (stream.Length > 0)
+            {
+                stream.Seek(-1, SeekOrigin.End);
+                int lastByte = stream.ReadByte();
+                if (_format == LogFormat.Ascii)
+                    _lastAsciiByte = (byte)lastByte;
+                else
+                    _hexNeedsNewline = lastByte != '\n' && lastByte != '\r';
+            }
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -286,41 +319,89 @@ public class LogFileWriter
         int count = 0;
         while (count < maxPackets && !_stoppedByLimit && Queue.TryRead(out var packet))
         {
-            WritePacket(ref stream, packet.Data);
+            WritePacket(ref stream, packet);
             count++;
         }
         return count;
     }
 
-    private void WritePacket(ref FileStream stream, byte[] data)
+    private void WritePacket(ref FileStream stream, DataPacket packet)
     {
+        byte[] data = packet.Data;
         if (data.Length == 0) return;
-
-        if (_maxFileSizeBytes == 0)
-        {
-            if (_format == LogFormat.Hex)
-            {
-                int hexBytes = WriteHex(stream, data);
-                Interlocked.Add(ref _currentFileBytes, hexBytes);
-            }
-            else
-            {
-                // Binary and ASCII: the exact received bytes, nothing added, removed or replaced.
-                stream.Write(data, 0, data.Length);
-                Interlocked.Add(ref _currentFileBytes, data.Length);
-            }
-
-            Interlocked.Add(ref _bytesWritten, data.Length);
-            return;
-        }
 
         if (_format == LogFormat.Hex)
         {
-            WriteHexWithLimit(ref stream, data);
+            WriteHex(ref stream, packet);
+        }
+        else if (_includeTimestamps)
+        {
+            WriteTimestampedAscii(ref stream, packet);
+        }
+        else if (_maxFileSizeBytes == 0)
+        {
+            stream.Write(data, 0, data.Length);
+            Interlocked.Add(ref _currentFileBytes, data.Length);
+            Interlocked.Add(ref _bytesWritten, data.Length);
         }
         else
         {
             WriteRawWithLimit(ref stream, data);
+        }
+    }
+
+    private void WriteTimestampedAscii(ref FileStream stream, DataPacket packet)
+    {
+        ReadOnlySpan<byte> remaining = packet.Data;
+        Span<byte> prefix = stackalloc byte[LineTimestamp.PrefixLength];
+        bool hasPrefix = false;
+
+        while (!remaining.IsEmpty)
+        {
+            bool continuesCrLf = _lastAsciiByte == '\r' && remaining[0] == '\n';
+            bool startsLine = (_lastAsciiByte == '\r' || _lastAsciiByte == '\n') && !continuesCrLf;
+            int prefixLength = startsLine ? prefix.Length : 0;
+            long capacity = _maxFileSizeBytes == 0
+                ? long.MaxValue
+                : _maxFileSizeBytes - Interlocked.Read(ref _currentFileBytes);
+
+            // Keep the prefix and its first payload byte in the same log part.
+            if (capacity <= prefixLength)
+            {
+                if (_limitAction == LogLimitAction.Stop)
+                {
+                    TriggerLimitStop(stream);
+                    return;
+                }
+
+                RotateStream(ref stream);
+                continue;
+            }
+
+            if (startsLine)
+            {
+                if (!hasPrefix)
+                {
+                    LineTimestamp.WritePrefix(packet.TimestampUtc.ToLocalTime(), prefix);
+                    hasPrefix = true;
+                }
+                stream.Write(prefix);
+            }
+
+            int available = (int)Math.Min(remaining.Length, capacity - prefixLength);
+            int lineEnd = remaining[..available].IndexOfAny((byte)'\r', (byte)'\n');
+            int length = lineEnd >= 0 ? lineEnd + 1 : available;
+            stream.Write(remaining[..length]);
+            _lastAsciiByte = remaining[length - 1];
+            remaining = remaining[length..];
+
+            long currentBytes = Interlocked.Add(ref _currentFileBytes, length + prefixLength);
+            Interlocked.Add(ref _bytesWritten, length);
+            if (currentBytes == _maxFileSizeBytes && _limitAction == LogLimitAction.Stop)
+            {
+                TriggerLimitStop(stream);
+                return;
+            }
         }
     }
 
@@ -358,9 +439,11 @@ public class LogFileWriter
         }
     }
 
-    private void WriteHexWithLimit(ref FileStream stream, byte[] data)
+    /// <summary>Writes hex bytes in 16-byte rows, independent of driver read boundaries.</summary>
+    private void WriteHex(ref FileStream stream, DataPacket packet)
     {
-        int desiredScratch = Math.Max(Math.Min(data.Length * 4, 32768), 4096);
+        byte[] data = packet.Data;
+        int desiredScratch = Math.Max(Math.Min(data.Length, 8192) * 4, 4096);
         if (_hexScratch.Length < desiredScratch)
         {
             _hexScratch = new byte[desiredScratch];
@@ -369,16 +452,20 @@ public class LogFileWriter
         int n = 0;
         int stagedRawBytes = 0;
         long currentBytes = Interlocked.Read(ref _currentFileBytes);
+        bool hasLimit = _maxFileSizeBytes > 0;
+        Span<byte> prefix = stackalloc byte[LineTimestamp.PrefixLength];
+        bool hasPrefix = false;
 
-        foreach (byte b in data)
+        for (int offset = 0; offset < data.Length;)
         {
             int sep = _hexColumn > 0 ? 1 : 0;
+            int prefixLength = _includeTimestamps && _hexColumn == 0 ? prefix.Length : 0;
             bool endsLine = (_hexColumn + 1) == BytesPerHexLine;
-            int outLen = sep + 2 + (endsLine ? 1 : 0);
+            int outLen = sep + prefixLength + 2 + (endsLine ? 1 : 0) + (_hexNeedsNewline ? 1 : 0);
             // Reserve 1 byte when mid-line so closing the file with '\n' never exceeds the limit.
             int trailingReserve = endsLine ? 0 : 1;
 
-            if (currentBytes + outLen + trailingReserve > _maxFileSizeBytes)
+            if (hasLimit && currentBytes + outLen + trailingReserve > _maxFileSizeBytes)
             {
                 FlushHexScratch(stream, ref n, currentBytes, ref stagedRawBytes);
 
@@ -390,9 +477,7 @@ public class LogFileWriter
 
                 RotateStream(ref stream);
                 currentBytes = 0;
-                sep = 0;
-                endsLine = false;
-                outLen = 2;
+                continue;
             }
 
             if (n + outLen > _hexScratch.Length)
@@ -400,7 +485,24 @@ public class LogFileWriter
                 FlushHexScratch(stream, ref n, currentBytes, ref stagedRawBytes);
             }
 
+            if (_hexNeedsNewline)
+            {
+                _hexScratch[n++] = (byte)'\n';
+                _hexNeedsNewline = false;
+            }
+            if (prefixLength > 0)
+            {
+                if (!hasPrefix)
+                {
+                    LineTimestamp.WritePrefix(packet.TimestampUtc.ToLocalTime(), prefix);
+                    hasPrefix = true;
+                }
+                prefix.CopyTo(_hexScratch.AsSpan(n));
+                n += prefixLength;
+            }
+
             if (sep > 0) _hexScratch[n++] = (byte)' ';
+            byte b = data[offset++];
             _hexScratch[n++] = HexDigits[b >> 4];
             _hexScratch[n++] = HexDigits[b & 0x0F];
 
@@ -413,7 +515,7 @@ public class LogFileWriter
             currentBytes += outLen;
             stagedRawBytes++;
 
-            if (currentBytes >= _maxFileSizeBytes && _limitAction == LogLimitAction.Stop)
+            if (hasLimit && currentBytes >= _maxFileSizeBytes && _limitAction == LogLimitAction.Stop)
             {
                 FlushHexScratch(stream, ref n, currentBytes, ref stagedRawBytes);
                 TriggerLimitStop(stream);
@@ -461,6 +563,7 @@ public class LogFileWriter
         Volatile.Write(ref _partNumber, newPart);
         Interlocked.Exchange(ref _currentFileBytes, 0);
         _hexColumn = 0;
+        _hexNeedsNewline = false;
 
         _events.Enqueue(new LogWriterEvent(
             LogWriterEventKind.Rotated,
@@ -539,36 +642,5 @@ public class LogFileWriter
             completedPart,
             null,
             DateTime.Now));
-    }
-
-    /// <summary>
-    /// Writes bytes as "48 65 6C ..." with a fixed 16 bytes per line. Line breaks do not depend
-    /// on how the driver happened to split the incoming data.
-    /// </summary>
-    private int WriteHex(FileStream stream, byte[] data)
-    {
-        // Worst case per byte: separator + 2 digits + newline.
-        int needed = data.Length * 4;
-        if (_hexScratch.Length < needed)
-        {
-            _hexScratch = new byte[Math.Max(needed, 4096)];
-        }
-
-        int n = 0;
-        foreach (byte b in data)
-        {
-            if (_hexColumn > 0) _hexScratch[n++] = (byte)' ';
-            _hexScratch[n++] = HexDigits[b >> 4];
-            _hexScratch[n++] = HexDigits[b & 0x0F];
-
-            if (++_hexColumn == BytesPerHexLine)
-            {
-                _hexScratch[n++] = (byte)'\n';
-                _hexColumn = 0;
-            }
-        }
-
-        stream.Write(_hexScratch, 0, n);
-        return n;
     }
 }

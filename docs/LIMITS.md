@@ -42,7 +42,7 @@ The log path and the display path are independent: a slow or paused terminal nev
 | UI refresh | every **50 ms** (20×/s) | Counters and terminal update rate |
 | TX write timeout | **500 ms**, 4 KB TX buffer | Manual single TX > ~4.5 KB at 9600 fails (§6); File TX slices to ~200 ms writes |
 | File TX chunk / delay | Chunk **1 – 4096 B**, Delay **0 – 60,000 ms** | Paces Raw/Hex chunks or Text lines (§6) |
-| Timestamps | **None** (view or log) | Not usable for timing analysis (§7) |
+| Timestamps | Off by default, enabled per port | Local serial read time at the start of received lines in the terminal and in ASCII/Hex logs (§7) |
 | Log rotation / size limit | Configurable **0** (unlimited) or **1 – 102,400 MB** (**Rotate** or **Stop**) | Applied when logging starts; triggers a popup notification when reached (§3) |
 
 ---
@@ -52,10 +52,11 @@ The log path and the display path are independent: a slow or paused terminal nev
 ### What is guaranteed
 - **No data is dropped** while logging: every byte received after you press **Log** and before you
   press it again is written, in order.
-- **Binary (`.bin`) and ASCII (`.log`) files contain the exact received bytes** — identical content,
-  only the extension differs. Nothing is added (no timestamps, no TX, no system messages).
-- **Hex (`.log`)** = every byte as 2 uppercase hex digits, space separated, **exactly 16 bytes per line**
-  (independent of how the driver split the data). The file is **3× the data size**.
+- **Binary (`.bin`)** contains the exact received bytes. **ASCII (`.log`)** preserves those bytes and optionally
+  prefixes each line with a timestamp. CR, LF and CRLF are preserved.
+- **Hex (`.log`)** stores each byte as 2 uppercase hex digits, with spaces and 16 bytes per full line.
+  Without timestamps the file is **3× the data size**. With timestamps each line has a 13-byte prefix.
+- Log files contain received data. Timestamp prefixes count toward the file-size limit.
 - Closing ARVSerialTool normally waits until all queued data is on disk.
 
 ### Limits and pitfalls
@@ -64,7 +65,7 @@ The log path and the display path are independent: a slow or paused terminal nev
 | Start / stop boundary | Logging starts with the **next driver chunk** after you click Log. Bytes received before that are not in the file. | Start logging *before* triggering the device. |
 | App killed (Task Manager), crash, power loss | Up to ~500 ms (max 64 KB) of the latest data may be missing. On power loss Windows' own disk cache can lose more. | Close the app normally; don't log critical data on a PC that may lose power. |
 | Device unplugged / port error | Logging **stops automatically**. Data still inside the adapter/driver is lost. Reconnect is manual, so there is a **gap**. Pressing Log again starts a **new file**. | Check for the HARDWARE REMOVED badge / `[--- … Disconnected ---]` line before trusting a long log. |
-| Very long runs | Default `Max Size = 0` grows without limit (**FAT32 USB sticks stop at 4 GB:** at 921600 baud continuous that is ~13 h Binary/ASCII or **~4.3 h Hex**). Setting **Max Size (MB)** with **Rotate** splits into `_part2`, `_part3`, …; **Stop** halts logging at the limit and pops up a notice. | Log to an NTFS drive, prefer Binary/ASCII, or set `Max Size` (`< 4096` MB on FAT32) with `Rotate`. |
+| Very long runs | Default `Max Size = 0` grows without limit (**FAT32 USB sticks stop at 4 GB:** at 921600 baud continuous with timestamps off, that is ~13 h Binary/ASCII or **~4.3 h Hex**). Setting **Max Size (MB)** with **Rotate** splits into `_part2`, `_part3`, …; **Stop** halts logging at the limit and pops up a notice. | Log to an NTFS drive, prefer Binary/ASCII, or set `Max Size` (`< 4096` MB on FAT32) with `Rotate`. |
 | Slow disk (network share, slow USB stick) | Data waits in RAM (no loss), memory use grows. If the drive disappears, the write fails → logging stops with `Log error: …` and a popup notification. | Log to a local disk. |
 | Disk full / no permission | Logging stops (or refuses to start) and shows `Log error: …` in the status bar, terminal, and a pinned popup notification. | Watch for popups/status; if the app folder is read-only, ARVSerialTool defaults to `Documents\ARVSerialTool\Logs`. |
 
@@ -84,7 +85,7 @@ Date/time tokens use your PC's **local time**. Characters that are not allowed i
 
 ### How much history you can see
 The terminal keeps at most **500 lines** (trimmed back to **400 lines**) and at most **25,000 characters**
-(trimmed back to **20,000 characters** for long or newline-less streams).
+(trimmed back to **20,000 characters** for long or newline-less streams). The estimates below assume timestamps are off.
 
 | View | Chars per byte | ≈ Data kept | At 115200 baud | At 921600 baud |
 |---|---|---|---|---|
@@ -141,8 +142,9 @@ still trimmed — when you turn AutoScroll back ON, anything older than the wind
 
 ## 7. Timing
 
-- **No timestamps** are stored in the log or shown in the view. ARVSerialTool cannot tell *when* a byte arrived,
-  inter-byte gaps, or response latency.
+- **Timestamps** shows local time in `HH:mm:ss.fff` format. An ASCII line or Hex row uses the serial read time
+  of its first byte, even across split reads. A Binary terminal summary uses the first read in the group.
+  The displayed precision is one millisecond.
 - Received data arrives in **driver chunks**: USB-serial adapters batch bytes (FTDI's default latency
   timer is 16 ms; CP210x/CH340 behave similarly). Even the order of chunks between **different ports** is
   only approximate. For timing measurements use a logic analyzer / oscilloscope.
